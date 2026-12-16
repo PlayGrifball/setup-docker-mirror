@@ -1,0 +1,68 @@
+name: Docker Hub mirror and login
+description: >-
+  Points the runner's Docker daemon (every docker pull and run, setup-qemu, Testcontainers) and BuildKit at a mirror of
+  Docker Hub, and logs in to Docker Hub when given credentials, so pulls count against an account and not against the
+  runner's shared IP address.
+author: PlayGrifball
+
+inputs:
+  mirror:
+    description: The mirror's address. Google's public mirror of Docker Hub by default; a pull it can't serve falls back to Docker Hub.
+    default: https://mirror.gcr.io
+    required: false
+  username:
+    description: A Docker Hub user name. With a password, the step logs in to Docker Hub (an empty one skips the login, as on a fork's pull request without secrets).
+    default: ""
+    required: false
+  password:
+    description: A Docker Hub access token (never the account password).
+    default: ""
+    required: false
+
+outputs:
+  buildkitd-config:
+    description: A buildkitd.toml that sends docker.io to the mirror first. Pass it to docker/setup-buildx-action as buildkitd-config-inline.
+    value: ${{ steps.buildkit.outputs.config }}
+
+runs:
+  using: composite
+  steps:
+    - name: Point the Docker daemon at the mirror
+      shell: bash
+      env:
+        MIRROR: ${{ inputs.mirror }}
+      run: |
+        set -euo pipefail
+        if ! sudo -n true 2>/dev/null; then
+          echo "::warning::No sudo on this runner: the Docker daemon is left as it is."
+          exit 0
+        fi
+        file=/etc/docker/daemon.json
+        [ -s "$file" ] || echo '{}' | sudo tee "$file" >/dev/null
+        jq --arg mirror "$MIRROR" '."registry-mirrors" = ([$mirror] + (."registry-mirrors" // []) | unique)' "$file" > "$RUNNER_TEMP/daemon.json"
+        sudo cp "$RUNNER_TEMP/daemon.json" "$file"
+        sudo systemctl restart docker
+        for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+        docker info --format 'Registry mirrors: {{json .RegistryConfig.Mirrors}}'
+
+    - name: Log in to Docker Hub
+      if: inputs.username != '' && inputs.password != ''
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        username: ${{ inputs.username }}
+        password: ${{ inputs.password }}
+
+    - name: BuildKit's mirror configuration
+      id: buildkit
+      shell: bash
+      env:
+        MIRROR: ${{ inputs.mirror }}
+      run: |
+        set -euo pipefail
+        host=${MIRROR#*://}
+        {
+          echo "config<<EOF"
+          echo "[registry.\"docker.io\"]"
+          echo "  mirrors = [\"$host\"]"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"

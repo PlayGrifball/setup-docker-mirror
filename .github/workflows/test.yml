@@ -1,0 +1,31 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The step itself
+        id: mirror
+        uses: ./
+      - name: The daemon uses the mirror, a pull works, and the BuildKit config names it
+        env:
+          CONFIG: ${{ steps.mirror.outputs.buildkitd-config }}
+        run: |
+          set -euo pipefail
+          docker info --format '{{json .RegistryConfig.Mirrors}}' | tee /dev/stderr | grep -q 'mirror.gcr.io'
+          docker run --rm busybox:1.37 true
+          printf '%s\n' "$CONFIG" | tee /dev/stderr | grep -q 'mirrors = \["mirror.gcr.io"\]'
+      - name: BuildKit builds an image whose base comes from Docker Hub
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          buildkitd-config-inline: ${{ steps.mirror.outputs.buildkitd-config }}
+      - run: |
+          printf 'FROM busybox:1.37\nRUN echo ok\n' | docker buildx build --progress=plain -
